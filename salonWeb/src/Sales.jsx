@@ -200,6 +200,12 @@ function Sales() {
 
   const formatNumber = (num) => num.toLocaleString();
 
+  // Shows "-" for zero / empty values, otherwise the formatted value
+  const dashIfZero = (value, formatter = (v) => v) => {
+    const n = Number(value) || 0;
+    return n === 0 ? '-' : formatter(n);
+  };
+
   // ============================================================
   // REVENUE HELPERS
   // ============================================================
@@ -1529,7 +1535,7 @@ function Sales() {
                         'Period',
                         'Revenue (₱)',
                         'Appointments',
-                        'Walk-ins (#)',
+                        'Walk-ins',
                         'Incidents (₱)',
                         'Costs (₱)',
                         'Commissions (₱)',
@@ -1550,14 +1556,14 @@ function Sales() {
                       return (
                         <tr key={index} className="hover:bg-pink-50/40 transition-colors">
                           <td className="px-4 py-3 text-xs font-semibold text-black whitespace-nowrap">{label}</td>
-                          <td className="px-4 py-3 text-xs font-semibold text-black text-right tabular-nums">{formatCurrency(item.revenue)}</td>
-                          <td className="px-4 py-3 text-xs text-black text-right tabular-nums">{item.count}</td>
-                          <td className="px-4 py-3 text-xs text-black text-right tabular-nums">{item.walkInCount || 0}</td>
-                          <td className="px-4 py-3 text-xs font-semibold text-black text-right tabular-nums">{formatCurrency(item.writtenOff || 0)}</td>
-                          <td className="px-4 py-3 text-xs text-black text-right tabular-nums">{formatCurrency(item.expenses || 0)}</td>
-                          <td className="px-4 py-3 text-xs text-black text-right tabular-nums">{formatCurrency(item.commissions || 0)}</td>
+                          <td className="px-4 py-3 text-xs font-semibold text-black text-right tabular-nums">{dashIfZero(item.revenue, formatCurrency)}</td>
+                          <td className="px-4 py-3 text-xs text-black text-right tabular-nums">{dashIfZero(item.count, formatNumber)}</td>
+                          <td className="px-4 py-3 text-xs text-black text-right tabular-nums">{dashIfZero(item.walkInCount, formatNumber)}</td>
+                          <td className="px-4 py-3 text-xs font-semibold text-black text-right tabular-nums">{dashIfZero(item.writtenOff, formatCurrency)}</td>
+                          <td className="px-4 py-3 text-xs text-black text-right tabular-nums">{dashIfZero(item.expenses, formatCurrency)}</td>
+                          <td className="px-4 py-3 text-xs text-black text-right tabular-nums">{dashIfZero(item.commissions, formatCurrency)}</td>
                           <td className={`px-4 py-3 text-xs font-bold text-right tabular-nums ${(item.netProfit || 0) >= 0 ? 'text-black' : 'text-red-600'}`}>
-                            {formatCurrency(item.netProfit || 0)}
+                            {dashIfZero(item.netProfit, formatCurrency)}
                           </td>
                         </tr>
                       );
@@ -1566,14 +1572,14 @@ function Sales() {
                   <tfoot className="bg-slate-50 border-t border-slate-200">
                     <tr>
                       <td className="px-4 py-3 text-xs font-bold text-black uppercase tracking-wider">Total</td>
-                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{formatCurrency(profitTotals.revenue)}</td>
-                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{formatNumber(profitTotals.count)}</td>
-                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{formatNumber(profitTotals.walkInCount)}</td>
-                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{formatCurrency(profitTotals.writtenOff)}</td>
-                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{formatCurrency(profitTotals.expenses)}</td>
-                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{formatCurrency(profitTotals.commissions)}</td>
+                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{dashIfZero(profitTotals.revenue, formatCurrency)}</td>
+                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{dashIfZero(profitTotals.count, formatNumber)}</td>
+                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{dashIfZero(profitTotals.walkInCount, formatNumber)}</td>
+                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{dashIfZero(profitTotals.writtenOff, formatCurrency)}</td>
+                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{dashIfZero(profitTotals.expenses, formatCurrency)}</td>
+                      <td className="px-4 py-3 text-xs font-bold text-black text-right tabular-nums">{dashIfZero(profitTotals.commissions, formatCurrency)}</td>
                       <td className={`px-4 py-3 text-xs font-bold text-right tabular-nums ${profitTotals.netProfit >= 0 ? 'text-black' : 'text-red-600'}`}>
-                        {formatCurrency(profitTotals.netProfit)}
+                        {dashIfZero(profitTotals.netProfit, formatCurrency)}
                       </td>
                     </tr>
                   </tfoot>

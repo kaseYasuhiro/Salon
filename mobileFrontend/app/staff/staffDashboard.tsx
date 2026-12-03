@@ -146,6 +146,9 @@ interface LossDamage {
   updated_at?: string;
 }
 
+// TEMP: set to false (or remove) before release
+const DEV_BYPASS_REMIT_GATE = true;
+
 // ─────────────────────────────────────────────────────────────
 // Price adjustments helpers
 // ─────────────────────────────────────────────────────────────
@@ -220,6 +223,50 @@ const format12Hour = (time: string | null | undefined): string => {
   const suffix = h >= 12 ? 'PM' : 'AM';
   const displayHour = h % 12 || 12;
   return `${displayHour}:${String(m).padStart(2, '0')} ${suffix}`;
+};
+
+// ─────────────────────────────────────────────────────────────
+// No-show counted amount (shared by earnings logic)
+// ─────────────────────────────────────────────────────────────
+const getNoShowAmount = (app: Appointment): number => {
+  const price = parseFloat(app.price || '0') || 0;
+  const paymentType = (app.billing_payment_type || '').toLowerCase();
+  if (paymentType === 'remaining') return price;
+  return price * 0.5; // downpayment or unknown
+};
+
+// ─────────────────────────────────────────────────────────────
+// Group per-service rows into one appointment
+// ─────────────────────────────────────────────────────────────
+interface GroupedAppointment extends Appointment {
+  services: { service_id?: number; service_name: string; price: number; duration_minutes: number }[];
+}
+
+const groupAppointments = (rows: Appointment[]): GroupedAppointment[] => {
+  const map = new Map<number, GroupedAppointment>();
+
+  rows.forEach((row) => {
+    const price = parseFloat(row.price) || 0;
+    const duration = Number(row.duration_minutes) || 0;
+    const service = {
+      service_id: row.service_id,
+      service_name: row.service_name,
+      price,
+      duration_minutes: duration,
+    };
+
+    const existing = map.get(row.id);
+    if (!existing) {
+      map.set(row.id, { ...row, price: String(price), duration_minutes: duration, services: [service] });
+    } else {
+      existing.services.push(service);
+      existing.price = String((parseFloat(existing.price) || 0) + price);
+      existing.duration_minutes = (Number(existing.duration_minutes) || 0) + duration;
+      existing.service_name = existing.services.map((sv) => sv.service_name).join(' + ');
+    }
+  });
+
+  return Array.from(map.values());
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -598,6 +645,359 @@ const IncidentReportPage = ({ onBack, userId, onSuccess }: { onBack: () => void,
 };
 
 // ─────────────────────────────────────────────────────────────
+// Earnings Breakdown Page
+// ─────────────────────────────────────────────────────────────
+interface EarningLine {
+  key: string;
+  type: 'completed' | 'no-show' | 'walk-in';
+  title: string;
+  subtitle: string;
+  date: string; // YYYY-MM-DD
+  revenue: number;
+}
+
+const EARNING_GROUPS: { type: EarningLine['type']; label: string; icon: any; color: string; bg: string }[] = [
+  { type: 'completed', label: 'Completed Appointments', icon: 'checkmark-circle', color: '#3b82f6', bg: 'bg-blue-50' },
+  { type: 'no-show', label: 'No-Show Appointments', icon: 'close-circle', color: '#ef4444', bg: 'bg-red-50' },
+  { type: 'walk-in', label: 'Walk-ins', icon: 'person-add', color: '#10b981', bg: 'bg-green-50' },
+];
+
+const formatShortDate = (dateStr: string) => {
+  if (!dateStr) return '';
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', {
+    month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+  });
+};
+
+const EarningsBreakdownPage = ({
+  onBack, lines, commissionRate, todayStr,
+}: {
+  onBack: () => void;
+  lines: EarningLine[];
+  commissionRate: number;
+  todayStr: string;
+}) => {
+  const [range, setRange] = useState<'today' | 'all'>('all');
+
+  const visible = range === 'today' ? lines.filter((l) => l.date === todayStr) : lines;
+  const sum = (arr: EarningLine[]) => arr.reduce((s, l) => s + l.revenue, 0);
+  const totalRevenue = sum(visible);
+  const totalCommission = totalRevenue * commissionRate;
+  const peso = (n: number) => `₱${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  return (
+    <View className="flex-1 bg-gray-50">
+      <View className="px-5 pt-12 pb-4" style={{ backgroundColor: '#ec4899' }}>
+        <View className="flex-row items-center justify-between">
+          <TouchableOpacity onPress={onBack} className="p-1">
+            <Ionicons name="arrow-back" size={24} color="white" />
+          </TouchableOpacity>
+          <Text className="text-white text-lg font-semibold">Earnings Breakdown</Text>
+          <View style={{ width: 32 }} />
+        </View>
+      </View>
+
+      <ScrollView className="flex-1 p-5" showsVerticalScrollIndicator={false}>
+        {/* Range toggle */}
+        <View className="flex-row bg-gray-200 rounded-xl p-1 mb-4">
+          {([['today', 'Today'], ['all', 'All Time']] as const).map(([value, label]) => (
+            <TouchableOpacity
+              key={value}
+              onPress={() => setRange(value)}
+              className={`flex-1 py-2 rounded-lg ${range === value ? 'bg-white' : ''}`}
+            >
+              <Text className={`text-center text-sm font-semibold ${range === value ? 'text-pink-600' : 'text-gray-500'}`}>
+                {label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* Summary */}
+        <View className="rounded-2xl p-5 mb-4" style={{ backgroundColor: '#ec4899' }}>
+          <Text className="text-white opacity-90 text-sm">Commission Earned</Text>
+          <Text className="text-white text-4xl font-bold mt-1">{peso(totalCommission)}</Text>
+          <View className="flex-row justify-between mt-4 pt-3 border-t border-white/30">
+            <View>
+              <Text className="text-white opacity-75 text-xs">Counted Revenue</Text>
+              <Text className="text-white font-semibold">{peso(totalRevenue)}</Text>
+            </View>
+            <View className="items-end">
+              <Text className="text-white opacity-75 text-xs">Commission Rate</Text>
+              <Text className="text-white font-semibold">{(commissionRate * 100).toFixed(0)}%</Text>
+            </View>
+          </View>
+        </View>
+
+        {/* Per-category totals */}
+        <View className="bg-white rounded-2xl p-4 mb-4 shadow-sm">
+          <Text className="text-gray-800 font-bold mb-3">By Category</Text>
+          {EARNING_GROUPS.map((g, idx) => {
+            const items = visible.filter((l) => l.type === g.type);
+            const rev = sum(items);
+            return (
+              <View
+                key={g.type}
+                className={`flex-row items-center py-3 ${idx < EARNING_GROUPS.length - 1 ? 'border-b border-gray-100' : ''}`}
+              >
+                <View className={`w-9 h-9 rounded-full items-center justify-center ${g.bg}`}>
+                  <Ionicons name={g.icon} size={18} color={g.color} />
+                </View>
+                <View className="flex-1 ml-3">
+                  <Text className="text-gray-800 font-semibold text-sm">{g.label}</Text>
+                  <Text className="text-gray-400 text-xs">
+                    {items.length} service{items.length !== 1 ? 's' : ''} • {peso(rev)} revenue
+                  </Text>
+                </View>
+                <Text className="text-pink-600 font-bold">{peso(rev * commissionRate)}</Text>
+              </View>
+            );
+          })}
+        </View>
+
+        {/* Itemized list */}
+        {visible.length === 0 ? (
+          <View className="bg-white rounded-2xl p-8 items-center mb-6">
+            <Ionicons name="receipt-outline" size={44} color="#d1d5db" />
+            <Text className="text-gray-400 mt-3 text-center">No earnings to show for this period</Text>
+          </View>
+        ) : (
+          EARNING_GROUPS.map((g) => {
+            const items = visible.filter((l) => l.type === g.type);
+            if (items.length === 0) return null;
+            return (
+              <View key={g.type} className="mb-4">
+                <Text className="text-gray-700 font-semibold mb-2">{g.label}</Text>
+                {items.map((line) => (
+                  <View key={line.key} className={`${g.bg} rounded-xl p-3 mb-2`}>
+                    <View className="flex-row justify-between items-center">
+                      <View className="flex-1 pr-3">
+                        <Text className="text-gray-800 font-semibold">{line.title}</Text>
+                        <Text className="text-gray-500 text-xs">
+                          {line.subtitle} • {formatShortDate(line.date)}
+                        </Text>
+                      </View>
+                      <View className="items-end">
+                        <Text className="text-gray-800 font-bold">{peso(line.revenue)}</Text>
+                        <Text className="text-pink-600 text-xs font-semibold">
+                          +{peso(line.revenue * commissionRate)}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            );
+          })
+        )}
+
+        <View className="bg-gray-50 rounded-xl p-3 mb-8 border border-gray-200">
+          <Text className="text-gray-500 text-xs">
+            Earnings count completed appointments, no-shows (downpayment/remaining rules apply) and finished walk-ins. Confirmed appointments aren't counted until completed.
+          </Text>
+        </View>
+      </ScrollView>
+    </View>
+  );
+};
+
+// ─────────────────────────────────────────────────────────────
+// Remit Profit Page
+// ─────────────────────────────────────────────────────────────
+const RemitProfitPage = ({
+  onBack, onSubmit, staffName, earnings, totalProfit,
+  remitAmount, onRemitAmountChange, isSubmitting,
+  completedAppointments, completedWalkIns, formatTime,
+}: {
+  onBack: () => void;
+  onSubmit: () => void;
+  staffName: string;
+  earnings: any;
+  totalProfit: number;
+  remitAmount: number;
+  onRemitAmountChange: (n: number) => void;
+  isSubmitting: boolean;
+  completedAppointments: Appointment[];
+  completedWalkIns: WalkIn[];
+  formatTime: (t: string) => string;
+}) => {
+  const [amountText, setAmountText] = useState(String(remitAmount));
+
+  // Keep the input in sync when the amount is recalculated from fresh data
+  useEffect(() => {
+    if (parseFloat(amountText) !== remitAmount) setAmountText(String(remitAmount));
+  }, [remitAmount]);
+
+  const handleChange = (text: string) => {
+    setAmountText(text);
+    onRemitAmountChange(parseFloat(text) || 0);
+  };
+
+  const disabled = isSubmitting || earnings.totalCount === 0;
+
+  return (
+    <View className="flex-1 bg-gray-50">
+      <View className="px-5 pt-12 pb-4" style={{ backgroundColor: '#ec4899' }}>
+        <View className="flex-row items-center justify-between">
+          <TouchableOpacity onPress={onBack} className="p-1" disabled={isSubmitting}>
+            <Ionicons name="arrow-back" size={24} color="white" />
+          </TouchableOpacity>
+          <Text className="text-white text-lg font-semibold">Remit Profit</Text>
+          <View style={{ width: 32 }} />
+        </View>
+      </View>
+
+      <ScrollView className="flex-1 p-5" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 30 }}>
+        <Text className="text-gray-500 text-sm mb-3">Today's Remittance Summary</Text>
+
+        <View className="bg-pink-50 rounded-xl p-3 mb-4">
+          <View className="flex-row items-center gap-2">
+            <Ionicons name="person-circle-outline" size={18} color="#ec4899" />
+            <Text className="text-pink-700 text-sm">
+              Submitting as <Text className="font-bold">{staffName}</Text>
+            </Text>
+          </View>
+        </View>
+
+        <View className="bg-white rounded-2xl p-4 mb-4 shadow-sm">
+          <View className="flex-row justify-between items-center mb-2">
+            <Text className="text-gray-600">Appointments Completed</Text>
+            <Text className="text-blue-600 font-bold">{earnings.completedCount ?? 0}</Text>
+          </View>
+          <View className="flex-row justify-between items-center mb-2">
+            <Text className="text-gray-600">Appointments No-Show</Text>
+            <Text className="text-red-600 font-bold">{earnings.noShowCount ?? 0}</Text>
+          </View>
+          <View className="flex-row justify-between items-center mb-2">
+            <Text className="text-gray-600">Walk-ins Completed</Text>
+            <Text className="text-green-600 font-bold">{earnings.walkInCount}</Text>
+          </View>
+          <View className="flex-row justify-between items-center mb-2 border-t border-gray-200 pt-2">
+            <Text className="text-gray-600">Total Services</Text>
+            <Text className="text-pink-600 font-bold">{earnings.totalCount}</Text>
+          </View>
+          <View className="flex-row justify-between items-center mb-2">
+            <Text className="text-gray-600">Appointment Earnings</Text>
+            <Text className="text-blue-600 font-bold text-lg">₱{earnings.appointmentEarnings.toLocaleString()}</Text>
+          </View>
+          <View className="flex-row justify-between items-center mb-2">
+            <Text className="text-gray-600">Walk-in Earnings</Text>
+            <Text className="text-green-600 font-bold text-lg">₱{earnings.walkInEarnings.toLocaleString()}</Text>
+          </View>
+          <View className="flex-row justify-between items-center mb-2 border-t border-gray-200 pt-2">
+            <Text className="text-gray-600 font-bold">Total Earnings</Text>
+            <Text className="text-pink-600 font-bold text-lg">₱{earnings.totalEarnings.toLocaleString()}</Text>
+          </View>
+
+          <View className="mt-2 bg-pink-50 rounded-xl p-3">
+            <Text className="text-gray-700 font-semibold text-sm mb-2">Commission Calculation</Text>
+            <View className="flex-row justify-between items-center mb-1">
+              <Text className="text-gray-600 text-xs">Commission Rate</Text>
+              <Text className="text-pink-600 font-bold">{earnings.commissionRate * 100}%</Text>
+            </View>
+            <View className="flex-row justify-between items-center mb-1">
+              <Text className="text-gray-600 text-xs">Applied to Total Earnings</Text>
+              <Text className="text-pink-600 font-bold">✓</Text>
+            </View>
+            <View className="flex-row justify-between items-center pt-1 border-t border-pink-200">
+              <Text className="text-gray-700 font-semibold">Commission Amount</Text>
+              <Text className="text-orange-600 font-bold text-lg">₱{earnings.commissionEarnings.toLocaleString()}</Text>
+            </View>
+          </View>
+
+          <View className="border-t border-gray-200 pt-2 mt-2">
+            <View className="flex-row justify-between items-center">
+              <Text className="text-gray-800 font-bold">Total Profit to Remit</Text>
+              <Text className="text-pink-600 font-bold text-xl">₱{totalProfit.toLocaleString()}</Text>
+            </View>
+            <Text className="text-gray-400 text-xs mt-1">
+              Total Earnings - Commission ({earnings.commissionRate * 100}%)
+            </Text>
+          </View>
+        </View>
+
+        {completedAppointments.length > 0 && (
+          <View className="mb-4">
+            <Text className="text-gray-700 font-semibold mb-2">Today's Completed Appointments</Text>
+            {completedAppointments.map((app) => (
+              <View key={app.id} className="bg-blue-50 rounded-xl p-3 mb-2">
+                <View className="flex-row justify-between items-center">
+                  <View>
+                    <Text className="text-gray-800 font-semibold">{app.service_name}</Text>
+                    <Text className="text-gray-500 text-xs">
+                      {app.customer_name} • {formatTime(app.appointment_time)}
+                    </Text>
+                  </View>
+                  <Text className="text-blue-600 font-bold">₱{parseFloat(app.price).toLocaleString()}</Text>
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
+
+        {completedWalkIns.length > 0 && (
+          <View className="mb-4">
+            <Text className="text-gray-700 font-semibold mb-2">Today's Completed Walk-ins</Text>
+            {completedWalkIns.map((walkIn) => (
+              <View key={walkIn.id} className="bg-green-50 rounded-xl p-3 mb-2">
+                <View className="flex-row justify-between items-center">
+                  <View>
+                    <Text className="text-gray-800 font-semibold">{walkIn.services?.service_name || 'Unknown Service'}</Text>
+                    <Text className="text-gray-500 text-xs">{walkIn.customer_name} • Walk-in</Text>
+                  </View>
+                  <Text className="text-green-600 font-bold">₱{parseFloat(walkIn.services?.price || '0').toLocaleString()}</Text>
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
+
+        {completedAppointments.length === 0 && completedWalkIns.length === 0 && (
+          <View className="bg-yellow-50 rounded-xl p-4 mb-4">
+            <Text className="text-yellow-600 text-center">No completed appointments or walk-ins for today</Text>
+          </View>
+        )}
+
+        <View className="mb-4">
+          <Text className="text-gray-700 font-semibold mb-2">Remittance Amount</Text>
+          <View className="flex-row items-center bg-white rounded-xl px-4 py-3 border border-gray-200">
+            <Text className="text-gray-800 font-bold text-lg mr-2">₱</Text>
+            <TextInput
+              value={amountText}
+              onChangeText={handleChange}
+              keyboardType="numeric"
+              className="flex-1 text-lg text-gray-800"
+            />
+          </View>
+          <Text className="text-gray-400 text-xs mt-1">Amount to be remitted (Total Earnings - Commission)</Text>
+        </View>
+
+        <View className="flex-row gap-3">
+          <TouchableOpacity onPress={onBack} disabled={isSubmitting} className="flex-1 py-3 rounded-xl border border-gray-300 bg-white">
+            <Text className="text-gray-700 text-center font-semibold">Cancel</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={onSubmit}
+            disabled={disabled}
+            className="flex-1 py-3 rounded-xl"
+            style={{ backgroundColor: disabled ? '#9ca3af' : '#ec4899' }}
+          >
+            <Text className="text-white text-center font-semibold">
+              {isSubmitting ? 'Submitting...' : 'Submit Remittance'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {earnings.totalCount === 0 && (
+          <Text className="text-gray-400 text-xs text-center mt-2">No completed or no-show services to remit</Text>
+        )}
+      </ScrollView>
+    </View>
+  );
+};
+
+// ─────────────────────────────────────────────────────────────
 // Change Password Section
 // ─────────────────────────────────────────────────────────────
 const ChangePasswordSection = ({ onBack, userId }: { onBack: () => void, userId: number }) => {
@@ -957,7 +1357,8 @@ export default function StaffDashboard() {
   const insets = useSafeAreaInsets();
 
   // Remittance states
-  const [showRemitModal, setShowRemitModal] = useState(false);
+  const [showRemitPage, setShowRemitPage] = useState(false);
+  const [showEarningsPage, setShowEarningsPage] = useState(false);
   const [isSubmittingRemit, setIsSubmittingRemit] = useState(false);
   const [totalProfit, setTotalProfit] = useState(0);
   const [remitAmount, setRemitAmount] = useState(0);
@@ -990,6 +1391,9 @@ export default function StaffDashboard() {
   const [walkIns, setWalkIns] = useState<WalkIn[]>([]);
   const [lossDamages, setLossDamages] = useState<LossDamage[]>([]);
   const [userData, setUserData] = useState<any>(null);
+
+  // One entry per appointment (multi-service appointments merged)
+  const groupedAppointments = groupAppointments(staffAppointments);
 
   // ✅ Price adjustments cache
   const [adjustmentMap, setAdjustmentMap] = useState<Map<number, PriceAdjustment[]>>(new Map());
@@ -1235,7 +1639,7 @@ export default function StaffDashboard() {
     );
   })();
 
-  // Keep `hasRemittedToday` in sync (used by the modal's submit guard as well)
+  // Keep `hasRemittedToday` in sync (used by the submit guard as well)
   useEffect(() => {
     setHasRemittedToday(alreadyRemittedToday);
   }, [alreadyRemittedToday]);
@@ -1270,13 +1674,13 @@ export default function StaffDashboard() {
     const todayStr = getTodayDateStr();
     const currentStaffId = user?.id;
 
-    const todayCompletedAppointments = staffAppointments.filter(app => {
+    const todayCompletedAppointments = groupedAppointments.filter(app => {
       const appointmentDate = app.appointment_date;
       const isCompleted = app.status === 'completed';
       return appointmentDate === todayStr && isCompleted;
     });
 
-    const todayNoShowAppointments = staffAppointments.filter(app => {
+    const todayNoShowAppointments = groupedAppointments.filter(app => {
       const appointmentDate = app.appointment_date;
       const isNoShow = app.status === 'no-show';
       return appointmentDate === todayStr && isNoShow;
@@ -1330,6 +1734,14 @@ export default function StaffDashboard() {
     };
   };
 
+  // Keep the Remit page's amount in sync with fresh data while it's open
+  useEffect(() => {
+    if (!showRemitPage) return;
+    const e = getTodayEarnings();
+    setTotalProfit(e.profit);
+    setRemitAmount(e.profit);
+  }, [showRemitPage, staffAppointments, walkIns, employeeCommissions]);
+
   const loadRemittanceData = async () => {
     setIsLoadingRemit(true);
     try {
@@ -1382,7 +1794,7 @@ export default function StaffDashboard() {
 
     try {
       await loadRemittanceData();
-      setShowRemitModal(true);
+      setShowRemitPage(true);
     } catch (error) {
       Alert.alert("Error", "Failed to load remittance data. Please try again.");
     }
@@ -1406,7 +1818,7 @@ export default function StaffDashboard() {
     // ✅ Final guard — block a second submission even if the UI state slipped
     if (hasRemittedToday) {
       Alert.alert('Already Remitted', 'You have already submitted your remittance for today.');
-      setShowRemitModal(false);
+      setShowRemitPage(false);
       return;
     }
     // ✅ Block submission before closing time too
@@ -1427,7 +1839,7 @@ export default function StaffDashboard() {
       });
       Alert.alert('Success', 'Remittance submitted successfully!');
       setHasRemittedToday(true);
-      setShowRemitModal(false);
+      setShowRemitPage(false);
       await Promise.all([fetchStaffAppointments(), fetchEmployeeCommissions(), fetchRemittances(), fetchWalkIns()]);
     } catch (error: any) {
       Alert.alert('Error', error.response?.data?.message || 'Failed to submit remittance');
@@ -1469,7 +1881,7 @@ export default function StaffDashboard() {
     }
   };
 
-  const todayAppointments = staffAppointments.filter(app => {
+  const todayAppointments = groupedAppointments.filter(app => {
     const today = getUTCDateString(new Date());
     if (app.appointment_date !== today) return false;
 
@@ -1480,7 +1892,7 @@ export default function StaffDashboard() {
   const staffCommissionRate = staffCommissionRecord ? parseFloat(String(staffCommissionRecord.commission_amount)) || 0 : 0;
 
   const completedRevenue = (() => {
-    const appointmentRevenue = staffAppointments.reduce((sum, app) => {
+    const appointmentRevenue = groupedAppointments.reduce((sum, app) => {
       if (app.status === 'completed') {
         return sum + parseFloat(app.price || '0');
       }
@@ -1508,6 +1920,57 @@ export default function StaffDashboard() {
   const completedEarnings = completedRevenue * staffCommissionRate;
 
   const staffName = user ? `${user.first_name} ${user.last_name}` : 'Staff';
+
+  // ✅ Itemized earnings lines for the Earnings Breakdown page (matches completedRevenue)
+  const getEarningsBreakdown = (): EarningLine[] => {
+    const lines: EarningLine[] = [];
+
+    groupedAppointments.forEach((app) => {
+      if (app.status === 'completed') {
+        lines.push({
+          key: `appt-${app.id}`,
+          type: 'completed',
+          title: app.service_name,
+          subtitle: app.customer_name,
+          date: app.appointment_date,
+          revenue: parseFloat(app.price || '0') || 0,
+        });
+      } else if (app.status === 'no-show') {
+        lines.push({
+          key: `appt-${app.id}`,
+          type: 'no-show',
+          title: app.service_name,
+          subtitle: app.customer_name,
+          date: app.appointment_date,
+          revenue: getNoShowAmount(app),
+        });
+      }
+    });
+
+    walkIns.forEach((w) => {
+      if (w.stylist_id !== user?.id || w.is_finished !== 1) return;
+      const amountPaid = Number(w.amount_paid) || 0;
+      const servicePrice = parseFloat(w.services?.price || '0') || 0;
+      lines.push({
+        key: `walkin-${w.id}`,
+        type: 'walk-in',
+        title: w.services?.service_name || 'Walk-in Service',
+        subtitle: w.customer_name || 'Walk-in Customer',
+        date: w.created_at ? w.created_at.split('T')[0] : '',
+        revenue: amountPaid > 0 ? amountPaid : servicePrice,
+      });
+    });
+
+    return lines.sort((a, b) => b.date.localeCompare(a.date));
+  };
+
+  // Switch tabs and close any open sub-pages
+  const goToTab = (tab: 'home' | 'appointments' | 'walkin' | 'settings' | 'profile') => {
+    setShowReportPage(false);
+    setShowRemitPage(false);
+    setShowEarningsPage(false);
+    setActiveTab(tab);
+  };
 
   const formatTime = (time: string) => {
     if (!time) return '--:--';
@@ -1695,230 +2158,6 @@ export default function StaffDashboard() {
   const handleProfileImageUpdated = (newPath: string) => {
     setProfileImage(newPath);
   };
-
-  const RemittanceModal = React.memo(() => {
-    const [localRemitAmount, setLocalRemitAmount] = useState(remitAmount);
-    const [localIsSubmitting, setLocalIsSubmitting] = useState(isSubmittingRemit);
-    const [localEarnings, setLocalEarnings] = useState(getTodayEarnings());
-
-    useEffect(() => { setLocalRemitAmount(remitAmount); }, [remitAmount]);
-    useEffect(() => { setLocalIsSubmitting(isSubmittingRemit); }, [isSubmittingRemit]);
-
-    useEffect(() => {
-      if (showRemitModal) {
-        const earnings = getTodayEarnings();
-        setLocalEarnings(earnings);
-        setTotalProfit(earnings.profit);
-        setRemitAmount(earnings.profit);
-        setLocalRemitAmount(earnings.profit);
-      }
-    }, [showRemitModal]);
-
-    const handleAmountChange = (text: string) => {
-      const num = parseFloat(text) || 0;
-      setLocalRemitAmount(num);
-      setRemitAmount(num);
-    };
-
-    const handleSubmit = async () => {
-      if (localRemitAmount <= 0) {
-        Alert.alert('Invalid Amount', 'Remittance amount must be greater than 0');
-        return;
-      }
-      await handleSubmitRemittance();
-    };
-
-    return (
-      <Modal animationType="slide" transparent={true} visible={showRemitModal} onRequestClose={() => setShowRemitModal(false)}>
-        <View className="flex-1 justify-center items-center bg-black/50">
-          <View className="bg-white rounded-2xl w-full max-w-md mx-4 max-h-[90%] overflow-hidden">
-            <View className="bg-pink-500 px-6 py-4 flex-row justify-between items-center">
-              <Text className="text-xl font-bold text-white">Remit Profit</Text>
-              <TouchableOpacity onPress={() => setShowRemitModal(false)}>
-                <Ionicons name="close" size={24} color="white" />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView className="p-6" showsVerticalScrollIndicator={true} contentContainerStyle={{ paddingBottom: 20 }}>
-              <Text className="text-gray-500 text-sm mb-4">Today's Remittance Summary</Text>
-
-              <View className="bg-pink-50 rounded-xl p-3 mb-4">
-                <View className="flex-row items-center gap-2">
-                  <Ionicons name="person-circle-outline" size={18} color="#ec4899" />
-                  <Text className="text-pink-700 text-sm">
-                    Submitting as <Text className="font-bold">{staffName}</Text>
-                  </Text>
-                </View>
-              </View>
-
-              <View className="bg-gray-50 rounded-xl p-4 mb-4">
-                <View className="flex-row justify-between items-center mb-2">
-                  <Text className="text-gray-600">Appointments Completed</Text>
-                  <Text className="text-blue-600 font-bold">{localEarnings.completedCount ?? 0}</Text>
-                </View>
-                <View className="flex-row justify-between items-center mb-2">
-                  <Text className="text-gray-600">Appointments No-Show</Text>
-                  <Text className="text-red-600 font-bold">{localEarnings.noShowCount ?? 0}</Text>
-                </View>
-                <View className="flex-row justify-between items-center mb-2">
-                  <Text className="text-gray-600">Walk-ins Completed</Text>
-                  <Text className="text-green-600 font-bold">{localEarnings.walkInCount}</Text>
-                </View>
-                <View className="flex-row justify-between items-center mb-2 border-t border-gray-200 pt-2">
-                  <Text className="text-gray-600">Total Services</Text>
-                  <Text className="text-pink-600 font-bold">{localEarnings.totalCount}</Text>
-                </View>
-                <View className="flex-row justify-between items-center mb-2">
-                  <Text className="text-gray-600">Appointment Earnings</Text>
-                  <Text className="text-blue-600 font-bold text-lg">₱{localEarnings.appointmentEarnings.toLocaleString()}</Text>
-                </View>
-                <View className="flex-row justify-between items-center mb-2">
-                  <Text className="text-gray-600">Walk-in Earnings</Text>
-                  <Text className="text-green-600 font-bold text-lg">₱{localEarnings.walkInEarnings.toLocaleString()}</Text>
-                </View>
-                <View className="flex-row justify-between items-center mb-2 border-t border-gray-200 pt-2">
-                  <Text className="text-gray-600 font-bold">Total Earnings</Text>
-                  <Text className="text-pink-600 font-bold text-lg">₱{localEarnings.totalEarnings.toLocaleString()}</Text>
-                </View>
-
-                <View className="mt-2 bg-pink-50 rounded-xl p-3">
-                  <Text className="text-gray-700 font-semibold text-sm mb-2">Commission Calculation</Text>
-                  <View className="flex-row justify-between items-center mb-1">
-                    <Text className="text-gray-600 text-xs">Commission Rate</Text>
-                    <Text className="text-pink-600 font-bold">{localEarnings.commissionRate * 100}%</Text>
-                  </View>
-                  <View className="flex-row justify-between items-center mb-1">
-                    <Text className="text-gray-600 text-xs">Applied to Total Earnings</Text>
-                    <Text className="text-pink-600 font-bold">✓</Text>
-                  </View>
-                  <View className="flex-row justify-between items-center pt-1 border-t border-pink-200">
-                    <Text className="text-gray-700 font-semibold">Commission Amount</Text>
-                    <Text className="text-orange-600 font-bold text-lg">₱{localEarnings.commissionEarnings.toLocaleString()}</Text>
-                  </View>
-                </View>
-
-                <View className="border-t border-gray-200 pt-2 mt-2">
-                  <View className="flex-row justify-between items-center">
-                    <Text className="text-gray-800 font-bold">Total Profit to Remit</Text>
-                    <Text className="text-pink-600 font-bold text-xl">₱{totalProfit.toLocaleString()}</Text>
-                  </View>
-                  <Text className="text-gray-400 text-xs mt-1">
-                    Total Earnings - Commission ({localEarnings.commissionRate * 100}%)
-                  </Text>
-                </View>
-              </View>
-
-              {(() => {
-                const todayStr = getTodayDateStr();
-                const completedToday = staffAppointments.filter(
-                  a => a.appointment_date === todayStr && a.status === 'completed'
-                );
-                if (completedToday.length === 0) return null;
-                return (
-                  <View className="mb-4">
-                    <Text className="text-gray-700 font-semibold mb-2">Today's Completed Appointments</Text>
-                    {completedToday.map((app) => (
-                      <View key={app.id} className="bg-blue-50 rounded-xl p-3 mb-2">
-                        <View className="flex-row justify-between items-center">
-                          <View>
-                            <Text className="text-gray-800 font-semibold">{app.service_name}</Text>
-                            <Text className="text-gray-500 text-xs">
-                              {app.customer_name} • {formatTime(app.appointment_time)}
-                            </Text>
-                          </View>
-                          <Text className="text-blue-600 font-bold">₱{parseFloat(app.price).toLocaleString()}</Text>
-                        </View>
-                      </View>
-                    ))}
-                  </View>
-                );
-              })()}
-
-              {(() => {
-                const currentStaffId = user?.id;
-                const todayStr = getTodayDateStr();
-                const completedWalkIns = walkIns.filter((walkIn: WalkIn) => {
-                  const walkInDate = walkIn.created_at ? walkIn.created_at.split('T')[0] : '';
-                  const isFinished = walkIn.is_finished === 1;
-                  return walkInDate === todayStr && walkIn.stylist_id === currentStaffId && isFinished;
-                });
-                if (completedWalkIns.length > 0) {
-                  return (
-                    <View className="mb-4">
-                      <Text className="text-gray-700 font-semibold mb-2">Today's Completed Walk-ins</Text>
-                      {completedWalkIns.map((walkIn) => (
-                        <View key={walkIn.id} className="bg-green-50 rounded-xl p-3 mb-2">
-                          <View className="flex-row justify-between items-center">
-                            <View>
-                              <Text className="text-gray-800 font-semibold">{walkIn.services?.service_name || 'Unknown Service'}</Text>
-                              <Text className="text-gray-500 text-xs">{walkIn.customer_name} • Walk-in</Text>
-                            </View>
-                            <Text className="text-green-600 font-bold">₱{parseFloat(walkIn.services?.price || '0').toLocaleString()}</Text>
-                          </View>
-                        </View>
-                      ))}
-                    </View>
-                  );
-                }
-                return null;
-              })()}
-
-              {(() => {
-                const todayStr = getTodayDateStr();
-                const completedToday = staffAppointments.filter(
-                  a => a.appointment_date === todayStr && a.status === 'completed'
-                );
-                const completedWalkIns = walkIns.filter((walkIn: WalkIn) => {
-                  const walkInDate = walkIn.created_at ? walkIn.created_at.split('T')[0] : '';
-                  const isFinished = walkIn.is_finished === 1;
-                  return walkInDate === todayStr && walkIn.stylist_id === user?.id && isFinished;
-                });
-                if (completedToday.length === 0 && completedWalkIns.length === 0) {
-                  return (
-                    <View className="bg-yellow-50 rounded-xl p-4 mb-4">
-                      <Text className="text-yellow-600 text-center">No completed appointments or walk-ins for today</Text>
-                    </View>
-                  );
-                }
-                return null;
-              })()}
-
-              <View className="mb-4">
-                <Text className="text-gray-700 font-semibold mb-2">Remittance Amount</Text>
-                <View className="flex-row items-center bg-gray-50 rounded-xl px-4 py-3">
-                  <Text className="text-gray-800 font-bold text-lg mr-2">₱</Text>
-                  <TextInput
-                    value={localRemitAmount.toString()}
-                    onChangeText={handleAmountChange}
-                    keyboardType="numeric"
-                    className="flex-1 text-lg text-gray-800"
-                  />
-                </View>
-                <Text className="text-gray-400 text-xs mt-1">Amount to be remitted (Total Earnings - Commission)</Text>
-              </View>
-
-              <TouchableOpacity
-                onPress={handleSubmit}
-                disabled={localIsSubmitting || localEarnings.totalCount === 0}
-                className="py-3 rounded-xl mt-2"
-                style={{ backgroundColor: localEarnings.totalCount === 0 ? '#9ca3af' : '#ec4899' }}
-              >
-                <Text className="text-white text-center font-semibold">
-                  {localIsSubmitting ? 'Submitting...' : 'Submit Remittance'}
-                </Text>
-              </TouchableOpacity>
-
-              {localEarnings.totalCount === 0 && (
-                <Text className="text-gray-400 text-xs text-center mt-2">No completed or no-show services to remit</Text>
-              )}
-
-              <View className="h-4" />
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-    );
-  });
 
   const ReportModal = React.memo(() => {
     const [localReportFormData, setLocalReportFormData] = useState(reportFormData);
@@ -2153,6 +2392,42 @@ export default function StaffDashboard() {
   };
 
   const renderContent = () => {
+    if (showRemitPage) {
+      const todayStr = getTodayDateStr();
+      const earnings = getTodayEarnings();
+      return (
+        <RemitProfitPage
+          onBack={() => setShowRemitPage(false)}
+          onSubmit={handleSubmitRemittance}
+          staffName={staffName}
+          earnings={earnings}
+          totalProfit={totalProfit}
+          remitAmount={remitAmount}
+          onRemitAmountChange={setRemitAmount}
+          isSubmitting={isSubmittingRemit}
+          completedAppointments={groupedAppointments.filter(
+            (a) => a.appointment_date === todayStr && a.status === 'completed'
+          )}
+          completedWalkIns={walkIns.filter((w) => {
+            const d = w.created_at ? w.created_at.split('T')[0] : '';
+            return d === todayStr && w.stylist_id === user?.id && w.is_finished === 1;
+          })}
+          formatTime={formatTime}
+        />
+      );
+    }
+
+    if (showEarningsPage) {
+      return (
+        <EarningsBreakdownPage
+          onBack={() => setShowEarningsPage(false)}
+          lines={getEarningsBreakdown()}
+          commissionRate={staffCommissionRate}
+          todayStr={getTodayDateStr()}
+        />
+      );
+    }
+
     if (showReportPage) {
       return (
         <IncidentReportPage
@@ -2327,7 +2602,12 @@ export default function StaffDashboard() {
             </View>
 
             <View className="px-5 mt-4 mb-6">
-              <View className="rounded-2xl p-5" style={{ backgroundColor: '#ec4899' }}>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => setShowEarningsPage(true)}
+                className="rounded-2xl p-5"
+                style={{ backgroundColor: '#ec4899' }}
+              >
                 <View className="flex-row justify-between items-start">
                   <View className="flex-1">
                     <Text className="text-white opacity-90 text-sm">My Total Earnings</Text>
@@ -2347,7 +2627,12 @@ export default function StaffDashboard() {
                     <Ionicons name="trophy-outline" size={28} color="white" />
                   </View>
                 </View>
-              </View>
+
+                <View className="flex-row items-center justify-between mt-4 pt-3 border-t border-white/30">
+                  <Text className="text-white font-semibold text-sm">View earnings breakdown</Text>
+                  <Ionicons name="chevron-forward" size={18} color="white" />
+                </View>
+              </TouchableOpacity>
             </View>
 
             <View className="px-5 mb-6">
@@ -2607,27 +2892,26 @@ export default function StaffDashboard() {
         {renderContent()}
       </View>
 
-      <RemittanceModal />
       <ReportModal />
       <ScheduleOptionsModal />
 
       <View className="flex-row justify-around items-center border-t border-gray-200 bg-white py-3">
-        <TouchableOpacity className="items-center py-1 px-5" onPress={() => { setShowReportPage(false); setActiveTab('home'); }}>
+        <TouchableOpacity className="items-center py-1 px-5" onPress={() => goToTab('home')}>
           <Ionicons name={activeTab === 'home' ? "home" : "home-outline"} size={24} color={activeTab === 'home' ? "#ec4899" : "#9ca3af"} />
           <Text className={`text-xs mt-1 ${activeTab === 'home' ? 'text-pink-500 font-semibold' : 'text-gray-400'}`}>Home</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity className="items-center py-1 px-5" onPress={() => { setShowReportPage(false); setActiveTab('appointments'); }}>
+        <TouchableOpacity className="items-center py-1 px-5" onPress={() => goToTab('appointments')}>
           <Ionicons name={activeTab === 'appointments' ? "calendar" : "calendar-outline"} size={24} color={activeTab === 'appointments' ? "#ec4899" : "#9ca3af"} />
           <Text className={`text-xs mt-1 ${activeTab === 'appointments' ? 'text-pink-500 font-semibold' : 'text-gray-400'}`}>Appointments</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity className="items-center py-1 px-5" onPress={() => { setShowReportPage(false); setActiveTab('walkin'); }}>
+        <TouchableOpacity className="items-center py-1 px-5" onPress={() => goToTab('walkin')}>
           <Ionicons name={activeTab === 'walkin' ? "person-add" : "person-add-outline"} size={24} color={activeTab === 'walkin' ? "#ec4899" : "#9ca3af"} />
           <Text className={`text-xs mt-1 ${activeTab === 'walkin' ? 'text-pink-500 font-semibold' : 'text-gray-400'}`}>All Appointments</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity className="items-center py-1 px-5" onPress={() => { setShowReportPage(false); setActiveTab('settings'); }}>
+        <TouchableOpacity className="items-center py-1 px-5" onPress={() => goToTab('settings')}>
           <Ionicons name={activeTab === 'settings' ? "settings" : "settings-outline"} size={24} color={activeTab === 'settings' ? "#ec4899" : "#9ca3af"} />
           <Text className={`text-xs mt-1 ${activeTab === 'settings' ? 'text-pink-500 font-semibold' : 'text-gray-400'}`}>Settings</Text>
         </TouchableOpacity>

@@ -25,7 +25,8 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   Minus,
-  Sparkles
+  Sparkles,
+  QrCode
 } from 'lucide-react';
 import { useAuth } from "../contexts/auth-context";
 import api from '../api/axios';
@@ -496,6 +497,19 @@ function Dashboard() {
   const [qrData, setQrData] = useState(null);
   const [isLoadingQr, setIsLoadingQr] = useState(false);
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
+
+  // QR panel is optional — hidden by default, preference remembered
+  const [showQrPanel, setShowQrPanel] = useState(() => {
+    try { return localStorage.getItem('dashboard_show_qr') === 'true'; } catch { return false; }
+  });
+  const toggleQrPanel = () => {
+    setShowQrPanel((prev) => {
+      const next = !prev;
+      try { localStorage.setItem('dashboard_show_qr', String(next)); } catch {}
+      return next;
+    });
+  };
+
   const [toast, setToast] = useState(null);
 
   const [notifications, setNotifications] = useState([]);
@@ -1008,6 +1022,77 @@ function Dashboard() {
   const closeModal = () => { setShowModal(false); setSelectedAppointment(null); };
 
   // ───────────────────────────────────────────────────────────
+  // Insights — plain-language paragraphs built from dashboard data
+  // ───────────────────────────────────────────────────────────
+  const buildInsights = () => {
+    const out = [];
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+    // Revenue
+    if (weeklyRevenueTotal <= 0) {
+      out.push({ title: 'Revenue', text: 'No revenue from completed appointments was recorded in the last 7 days.' });
+    } else {
+      const best = revenueChartData.reduce((a, b) => (b.revenue > a.revenue ? b : a));
+      const emptyDays = revenueChartData.filter(d => d.revenue === 0).length;
+      out.push({
+        title: 'Revenue',
+        text:
+          `Over the last 7 days, completed appointments brought in ${formatCurrency(weeklyRevenueTotal)}, ` +
+          `averaging ${formatCurrency(weeklyRevenueTotal / 7)} per day. ${best.label} was the strongest day at ${formatCurrency(best.revenue)}` +
+          (emptyDays > 0 ? `, while ${plural(emptyDays, 'day')} had no revenue.` : '.'),
+      });
+    }
+
+    // Appointments
+    if (pieTotal > 0) {
+      const { confirmed, pending, completed, cancelled } = appointmentStatusCounts;
+      const pct = (n) => Math.round((n / pieTotal) * 100);
+      let text =
+        `There are ${plural(pieTotal, 'appointment')} on record: ${completed} completed (${pct(completed)}%), ` +
+        `${confirmed} confirmed, ${pending} pending and ${cancelled} cancelled.`;
+      if (pending > 0) text += ` ${plural(pending, 'appointment')} still need${pending === 1 ? 's' : ''} confirmation.`;
+      if (pct(cancelled) >= 15) text += ` Cancellations make up ${pct(cancelled)}% of bookings, which is worth looking into.`;
+      out.push({ title: 'Appointments', text });
+    }
+
+    // Services
+    if (servicePerformance.length > 0) {
+      const top = servicePerformance[0];
+      const allRevenue = servicePerformance.reduce((s, x) => s + x.totalRevenue, 0);
+      const share = allRevenue > 0 ? Math.round((top.totalRevenue / allRevenue) * 100) : 0;
+      let text = `${top.service_name} is your top service with ${formatCurrency(top.totalRevenue)} from ${plural(top.count, 'booking')}, about ${share}% of all service revenue.`;
+      if (servicePerformance[1]) text += ` ${servicePerformance[1].service_name} follows in second place.`;
+      out.push({ title: 'Services', text });
+    }
+
+    // Staff
+    if (staffPerformance.length > 0) {
+      const top = staffPerformance[0];
+      out.push({
+        title: 'Staff',
+        text:
+          `${top.staff_name} leads the team with ${formatCurrency(top.totalRevenue)} in revenue from ` +
+          `${plural(top.appointmentCount, 'appointment')}` +
+          (top.walkInCount > 0 ? ` and ${plural(top.walkInCount, 'walk-in')}` : '') +
+          `, earning ${formatCurrency(top.totalCommission || 0)} in commission.`,
+      });
+    }
+
+    // Customers + satisfaction
+    if (frequentCustomers.length > 0) {
+      const c = frequentCustomers[0];
+      let text = `${c.name} is your most frequent customer with ${plural(c.totalVisits, 'visit')} and ${formatCurrency(c.totalSpent)} spent.`;
+      if (feedbacks.length > 0) {
+        const avg = feedbacks.reduce((s, f) => s + (parseFloat(f.rating) || 0), 0) / feedbacks.length;
+        text += ` Customers rate their visits ${avg.toFixed(1)} out of 5 on average across ${plural(feedbacks.length, 'review')}.`;
+      }
+      out.push({ title: 'Customers', text });
+    }
+
+    return out;
+  };
+
+  // ───────────────────────────────────────────────────────────
   // Appointment details modal
   // ───────────────────────────────────────────────────────────
   const AppointmentModal = () => {
@@ -1139,6 +1224,9 @@ function Dashboard() {
             <Link to="/dashboard/appointments" className="inline-flex items-center gap-2 px-4 py-2.5 bg-white text-pink-600 rounded-xl text-sm font-semibold shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all">
               <Calendar size={16} />View Appointments
             </Link>
+            <button onClick={toggleQrPanel} className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/15 border border-white/30 text-white rounded-xl text-sm font-semibold hover:bg-white/25 transition-all">
+              <QrCode size={16} />{showQrPanel ? 'Hide QR' : 'Show QR'}
+            </button>
             <button onClick={() => setIsQrModalOpen(true)} className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/15 border border-white/30 text-white rounded-xl text-sm font-semibold hover:bg-white/25 transition-all">
               <Upload size={16} />{qrData?.qr_image ? 'Change QR' : 'Upload QR'}
             </button>
@@ -1152,6 +1240,29 @@ function Dashboard() {
           <StatCard key={index} {...stat} loading={isLoading} />
         ))}
       </div>
+
+      {/* Insights */}
+      <Panel
+        title="Insights"
+        subtitle="A plain-language summary of your dashboard"
+        icon={Sparkles}
+        iconClass="bg-fuchsia-50 text-fuchsia-500"
+      >
+        {isLoading || isLoadingPerformance ? (
+          <div className="flex items-center justify-center h-24"><Spinner className="border-pink-500" /></div>
+        ) : buildInsights().length === 0 ? (
+          <EmptyState icon={Sparkles} text="Not enough data yet to generate insights" />
+        ) : (
+          <div className="space-y-4">
+            {buildInsights().map((insight) => (
+              <div key={insight.title}>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-pink-500 mb-1">{insight.title}</p>
+                <p className="text-sm text-slate-600 leading-relaxed">{insight.text}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
 
       {/* Revenue + Status */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
@@ -1267,8 +1378,8 @@ function Dashboard() {
         </Panel>
       </div>
 
-      {/* Service performance + Staff performance + QR */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5">
+      {/* Service performance + Staff performance + QR (optional) */}
+      <div className={`grid grid-cols-1 lg:grid-cols-2 gap-5 ${showQrPanel ? 'xl:grid-cols-3' : ''}`}>
         <Panel
           title="Service Performance"
           subtitle="Top performing services"
@@ -1354,42 +1465,49 @@ function Dashboard() {
           )}
         </Panel>
 
-        <Panel
-          title="Payment QR Code"
-          subtitle="Shown to customers for downpayments & balances"
-          icon={ImageIcon}
-          iconClass="bg-fuchsia-50 text-fuchsia-500"
-          className="lg:col-span-2 xl:col-span-1"
-          action={
-            <button onClick={() => setIsQrModalOpen(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-gradient-to-r from-pink-500 to-pink-600 rounded-lg shadow-sm shadow-pink-500/30 hover:shadow-md transition-all">
-              <Upload size={13} /><span>{qrData?.qr_image ? 'Change' : 'Upload'}</span>
-            </button>
-          }
-        >
-          {isLoadingQr ? (
-            <div className="flex items-center justify-center py-12"><Spinner className="border-pink-500" /></div>
-          ) : !qrData?.qr_image ? (
-            <div onClick={() => setIsQrModalOpen(true)} className="flex flex-col items-center justify-center py-10 border-2 border-dashed border-pink-200 rounded-2xl bg-pink-50/50 cursor-pointer hover:bg-pink-50 hover:border-pink-300 transition-colors">
-              <div className="w-14 h-14 rounded-2xl bg-white shadow-sm flex items-center justify-center mb-3"><ImageIcon size={26} className="text-pink-400" /></div>
-              <p className="text-sm font-medium text-pink-600">No QR code uploaded yet</p>
-              <p className="text-xs text-slate-500 mt-1">Click to upload one</p>
-            </div>
-          ) : (
-            <div className="flex flex-col items-center">
-              <div className="relative p-4 bg-white rounded-2xl border border-pink-100 shadow-[0_8px_24px_-12px_rgba(236,72,153,0.4)]">
-                <span className="absolute top-2 left-2 w-4 h-4 border-t-2 border-l-2 border-pink-400 rounded-tl-lg" />
-                <span className="absolute top-2 right-2 w-4 h-4 border-t-2 border-r-2 border-pink-400 rounded-tr-lg" />
-                <span className="absolute bottom-2 left-2 w-4 h-4 border-b-2 border-l-2 border-pink-400 rounded-bl-lg" />
-                <span className="absolute bottom-2 right-2 w-4 h-4 border-b-2 border-r-2 border-pink-400 rounded-br-lg" />
-                <img src={qrData.qr_image} alt="Payment QR" className="w-40 h-40 object-contain" />
+        {showQrPanel && (
+          <Panel
+            title="Payment QR Code"
+            subtitle="Shown to customers for downpayments & balances"
+            icon={ImageIcon}
+            iconClass="bg-fuchsia-50 text-fuchsia-500"
+            className="lg:col-span-2 xl:col-span-1"
+            action={
+              <div className="flex items-center gap-2">
+                <button onClick={toggleQrPanel} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors">
+                  <X size={13} /><span>Hide</span>
+                </button>
+                <button onClick={() => setIsQrModalOpen(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-gradient-to-r from-pink-500 to-pink-600 rounded-lg shadow-sm shadow-pink-500/30 hover:shadow-md transition-all">
+                  <Upload size={13} /><span>{qrData?.qr_image ? 'Change' : 'Upload'}</span>
+                </button>
               </div>
-              <div className="mt-4 text-center bg-blue-50/70 border border-blue-100 rounded-xl px-5 py-2">
-                <p className="text-[10px] text-slate-500">GCash Number</p>
-                <p className="text-sm font-bold text-slate-800 tracking-wider">{qrData.gcash_number || 'Not set'}</p>
+            }
+          >
+            {isLoadingQr ? (
+              <div className="flex items-center justify-center py-12"><Spinner className="border-pink-500" /></div>
+            ) : !qrData?.qr_image ? (
+              <div onClick={() => setIsQrModalOpen(true)} className="flex flex-col items-center justify-center py-10 border-2 border-dashed border-pink-200 rounded-2xl bg-pink-50/50 cursor-pointer hover:bg-pink-50 hover:border-pink-300 transition-colors">
+                <div className="w-14 h-14 rounded-2xl bg-white shadow-sm flex items-center justify-center mb-3"><ImageIcon size={26} className="text-pink-400" /></div>
+                <p className="text-sm font-medium text-pink-600">No QR code uploaded yet</p>
+                <p className="text-xs text-slate-500 mt-1">Click to upload one</p>
               </div>
-            </div>
-          )}
-        </Panel>
+            ) : (
+              <div className="flex flex-col items-center">
+                <div className="relative p-4 bg-white rounded-2xl border border-pink-100 shadow-[0_8px_24px_-12px_rgba(236,72,153,0.4)]">
+                  <span className="absolute top-2 left-2 w-4 h-4 border-t-2 border-l-2 border-pink-400 rounded-tl-lg" />
+                  <span className="absolute top-2 right-2 w-4 h-4 border-t-2 border-r-2 border-pink-400 rounded-tr-lg" />
+                  <span className="absolute bottom-2 left-2 w-4 h-4 border-b-2 border-l-2 border-pink-400 rounded-bl-lg" />
+                  <span className="absolute bottom-2 right-2 w-4 h-4 border-b-2 border-r-2 border-pink-400 rounded-br-lg" />
+                  <img src={qrData.qr_image} alt="Payment QR" className="w-40 h-40 object-contain" />
+                </div>
+                <div className="mt-4 text-center bg-blue-50/70 border border-blue-100 rounded-xl px-5 py-2">
+                  <p className="text-[10px] text-slate-500">GCash Number</p>
+                  <p className="text-sm font-bold text-slate-800 tracking-wider">{qrData.gcash_number || 'Not set'}</p>
+                </div>
+              </div>
+            )}
+          </Panel>
+        )}
       </div>
 
       {/* Top customers */}

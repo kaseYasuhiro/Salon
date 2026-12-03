@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import {
   Search, Calendar, Download, Printer, CheckCircle, Clock,
-  XCircle, Eye, X, User, AlertCircle, RefreshCw, Users,
+  XCircle, Eye, X, User, AlertCircle, RefreshCw, ChevronDown,
 } from 'lucide-react';
 import api from '../api/axios';
 
@@ -46,27 +46,6 @@ function Panel({ title, subtitle, icon: Icon, iconClass = 'bg-pink-50 text-pink-
   );
 }
 
-function StatCard({ label, value, sub, icon: Icon, color, badge, badgeClass }) {
-  return (
-    <div className="group relative bg-white rounded-2xl border border-slate-200/70 shadow-sm hover:shadow-[0_12px_32px_-16px_rgba(15,23,42,0.35)] hover:-translate-y-0.5 transition-all duration-300 p-5 overflow-hidden">
-      <div className={`absolute -top-8 -right-8 w-24 h-24 rounded-full opacity-[0.08] bg-gradient-to-br ${color} group-hover:scale-125 transition-transform duration-500`} />
-      <div className="relative flex items-start justify-between">
-        <div className={`w-11 h-11 rounded-xl bg-gradient-to-br ${color} flex items-center justify-center shadow-md`}>
-          <Icon size={20} className="text-white" />
-        </div>
-        {badge && (
-          <span className={`inline-flex items-center gap-0.5 text-[11px] font-semibold px-2 py-0.5 rounded-full ${badgeClass}`}>
-            {badge}
-          </span>
-        )}
-      </div>
-      <p className="relative text-xs font-medium text-slate-500 mt-4">{label}</p>
-      <p className="relative text-3xl font-bold text-slate-800 mt-0.5 tracking-tight">{value}</p>
-      {sub && <p className="relative text-[11px] text-slate-400 mt-2">{sub}</p>}
-    </div>
-  );
-}
-
 function EmptyState({ icon: Icon, title, subtitle, action }) {
   return (
     <div className="flex flex-col items-center justify-center text-center py-10">
@@ -103,15 +82,13 @@ function Toast({ message, type = 'success', onClose }) {
   );
 }
 
-const inputClass =
-  'w-full px-3.5 py-2.5 text-sm bg-slate-50/60 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-pink-500 focus:bg-white focus:border-transparent transition-all';
-
 // ─────────────────────────────────────────────────────────────
 // Main Component
 // ─────────────────────────────────────────────────────────────
 function Remittances() {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
+  const [filterStaff, setFilterStaff] = useState('all');
   const [filterPeriod, setFilterPeriod] = useState('daily');
   const [dateRange, setDateRange] = useState({ startDate: '', endDate: '' });
   const [showDateFilter, setShowDateFilter] = useState(false);
@@ -237,6 +214,21 @@ function Remittances() {
     return `${y}-${m}-${d}`;
   };
 
+  // Unique staff key: prefer id, fall back to name
+  const getStaffKey = (r) => String(r.remitted_by_id ?? r.remitted_by);
+
+  // Staff options for the dropdown (built from all loaded remittances)
+  const staffOptions = (() => {
+    const map = new Map();
+    remittances.forEach((r) => {
+      const key = getStaffKey(r);
+      if (!map.has(key)) map.set(key, r.remitted_by);
+    });
+    return Array.from(map.entries())
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  })();
+
   const periodRemittances = (() => {
     const start = getPeriodStart(filterPeriod);
     if (!start) return remittances;
@@ -244,33 +236,16 @@ function Remittances() {
     return remittances.filter(r => r.business_date && r.business_date >= startStr);
   })();
 
-  const summaryStats = (() => {
-    const stats = {
-      totalRemitted: 0, totalEarnings: 0, totalCommission: 0, totalExpenses: 0,
-      totalServices: 0, pendingCount: 0, partialCount: 0, completedCount: 0,
-    };
-    periodRemittances.forEach((r) => {
-      stats.totalRemitted += r.amount_remitted || 0;
-      stats.totalEarnings += r.total_earnings || 0;
-      stats.totalCommission += r.commission || 0;
-      stats.totalExpenses += r.expenses || 0;
-      stats.totalServices += r.services_count || 0;
-      if (r.status === 'pending') stats.pendingCount += 1;
-      else if (r.status === 'partial') stats.partialCount += 1;
-      else stats.completedCount += 1;
-    });
-    return stats;
-  })();
-
   const filteredRemittances = periodRemittances.filter(item => {
     if (searchTerm && !item.remitted_by.toLowerCase().includes(searchTerm.toLowerCase())) return false;
+    if (filterStaff !== 'all' && getStaffKey(item) !== filterStaff) return false;
     if (filterStatus !== 'all' && item.status !== filterStatus) return false;
     if (dateRange.startDate && item.business_date < dateRange.startDate) return false;
     if (dateRange.endDate && item.business_date > dateRange.endDate) return false;
     return true;
   });
 
-  // Use this for cards and detail modal (includes the Peso sign)
+  // Use this for the detail modal (includes the Peso sign)
   const formatCurrencyWithSymbol = (amount) =>
     `₱${parseFloat(amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -448,24 +423,6 @@ function Remittances() {
         </span>
       </div>
 
-      {/* Summary stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <StatCard
-          label="Total Remitted"
-          value={formatCurrencyWithSymbol(summaryStats.totalRemitted)}
-          sub={periodLabel}
-          icon={CheckCircle}
-          color="from-pink-500 to-fuchsia-600"
-        />
-        <StatCard
-          label="Total Earnings"
-          value={formatCurrencyWithSymbol(summaryStats.totalEarnings)}
-          sub={`${summaryStats.totalServices} services`}
-          icon={Users}
-          color="from-blue-500 to-indigo-600"
-        />
-      </div>
-
       {/* Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="flex flex-wrap gap-2">
@@ -478,6 +435,22 @@ function Remittances() {
               onChange={(e) => setSearchTerm(e.target.value)}
               className="pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-pink-500 focus:bg-white focus:border-transparent w-52 transition-all"
             />
+          </div>
+
+          {/* Staff filter dropdown */}
+          <div className="relative">
+            <User size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <select
+              value={filterStaff}
+              onChange={(e) => setFilterStaff(e.target.value)}
+              className="appearance-none pl-9 pr-8 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-pink-500 focus:bg-white focus:border-transparent hover:bg-slate-100 transition-all cursor-pointer min-w-[160px]"
+            >
+              <option value="all">All Staff</option>
+              {staffOptions.map((s) => (
+                <option key={s.value} value={s.value}>{s.label}</option>
+              ))}
+            </select>
+            <ChevronDown size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
           </div>
 
           <div className="inline-flex bg-slate-100 rounded-xl p-1">

@@ -1099,11 +1099,7 @@ export default function CustomerBooking({ onBookingSuccess }: CustomerBookingPro
     return ids.size;
   };
 
-  const formatCompletedLabel = (count: number): string => {
-    if (count === 0) return 'No completed appointments yet';
-    if (count >= 10) return `${Math.floor(count / 10) * 10}+ appointments completed`;
-    return `${count} appointment${count === 1 ? '' : 's'} completed`;
-  };
+
 
   const getRatingBreakdown = (staffId: number) => {
     const reviews = staffFeedbacks.filter((f) => f.staff_id === staffId && f.rating > 0);
@@ -2222,7 +2218,7 @@ export default function CustomerBooking({ onBookingSuccess }: CustomerBookingPro
                 )}
                 <View className={`flex-row items-center ${nextAvail ? 'mt-2' : ''}`}>
                   <Ionicons name="checkmark-done-outline" size={16} color="#6b7280" />
-                  <Text className="text-gray-700 text-sm ml-2">{formatCompletedLabel(completedCount)}</Text>
+                  <Text className="text-gray-700 text-sm ml-2"></Text>
                 </View>
               </View>
 
@@ -2832,12 +2828,6 @@ export default function CustomerBooking({ onBookingSuccess }: CustomerBookingPro
                                           numberOfLines={1}
                                         >
                                           {nextAvail.text}
-                                        </Text>
-                                      </View>
-                                      <View className="flex-row items-center mt-1">
-                                        <Ionicons name="checkmark-done-outline" size={12} color="#6b7280" />
-                                        <Text className="text-gray-600 text-[11px] ml-1 flex-1" numberOfLines={1}>
-                                          {formatCompletedLabel(completedCount)}
                                         </Text>
                                       </View>
                                     </View>
