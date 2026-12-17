@@ -1023,27 +1023,54 @@ function Dashboard() {
 
   // ───────────────────────────────────────────────────────────
   // Insights — plain-language paragraphs built from dashboard data
+  // Each insight has: text (what), why (the reasons), tip (recommendation)
   // ───────────────────────────────────────────────────────────
   const buildInsights = () => {
     const out = [];
     const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-    // Revenue
+    // ── Revenue ──
     if (weeklyRevenueTotal <= 0) {
-      out.push({ title: 'Revenue', text: 'No revenue from completed appointments was recorded in the last 7 days.' });
+      out.push({
+        title: 'Revenue',
+        text: 'No revenue from completed appointments was recorded in the last 7 days.',
+        why: 'Appointments only count as revenue once they are marked completed. Bookings that are still pending or confirmed are not included yet.',
+        tip: appointmentStatusCounts.pending + appointmentStatusCounts.confirmed > 0
+          ? 'Mark finished appointments as completed so your income is recorded, and confirm the pending bookings.'
+          : 'Promote your services on social media or offer a first-visit discount to bring in new bookings.',
+      });
     } else {
       const best = revenueChartData.reduce((a, b) => (b.revenue > a.revenue ? b : a));
       const emptyDays = revenueChartData.filter(d => d.revenue === 0).length;
+      const earlier = revenueChartData.slice(0, 3).reduce((s, d) => s + d.revenue, 0);
+      const recent = revenueChartData.slice(4).reduce((s, d) => s + d.revenue, 0);
+      const bestShare = Math.round((best.revenue / weeklyRevenueTotal) * 100);
+
+      const reasons = [];
+      reasons.push(`${best.label} alone made up ${bestShare}% of the week's revenue.`);
+      if (emptyDays > 0) reasons.push(`${plural(emptyDays, 'day')} had no completed appointments, which pulls the daily average down.`);
+      if (recent > earlier * 1.15) reasons.push('The last 3 days earned noticeably more than the first 3, so sales are picking up.');
+      else if (recent < earlier * 0.85) reasons.push('The last 3 days earned less than the first 3, so sales are slowing down.');
+      else reasons.push('Earnings stayed fairly steady throughout the week.');
+
+      let tip;
+      if (recent < earlier * 0.85) tip = 'Message past customers about open slots and consider a short promo to recover the slowdown.';
+      else if (emptyDays >= 3) tip = 'Offer discounts or package deals on your slow days to spread bookings more evenly across the week.';
+      else if (bestShare >= 40) tip = `Revenue depends heavily on ${best.label}. Encourage bookings on other days, and make sure enough staff are scheduled on busy days.`;
+      else tip = 'Sales look healthy. Keep your schedule consistent and make sure popular time slots are always staffed.';
+
       out.push({
         title: 'Revenue',
         text:
           `Over the last 7 days, completed appointments brought in ${formatCurrency(weeklyRevenueTotal)}, ` +
           `averaging ${formatCurrency(weeklyRevenueTotal / 7)} per day. ${best.label} was the strongest day at ${formatCurrency(best.revenue)}` +
           (emptyDays > 0 ? `, while ${plural(emptyDays, 'day')} had no revenue.` : '.'),
+        why: reasons.join(' '),
+        tip,
       });
     }
 
-    // Appointments
+    // ── Appointments ──
     if (pieTotal > 0) {
       const { confirmed, pending, completed, cancelled } = appointmentStatusCounts;
       const pct = (n) => Math.round((n / pieTotal) * 100);
@@ -1052,22 +1079,70 @@ function Dashboard() {
         `${confirmed} confirmed, ${pending} pending and ${cancelled} cancelled.`;
       if (pending > 0) text += ` ${plural(pending, 'appointment')} still need${pending === 1 ? 's' : ''} confirmation.`;
       if (pct(cancelled) >= 15) text += ` Cancellations make up ${pct(cancelled)}% of bookings, which is worth looking into.`;
-      out.push({ title: 'Appointments', text });
+
+      const reasons = [];
+      if (pct(completed) >= 50) reasons.push('Most bookings are being completed, so the salon is converting bookings into actual visits.');
+      else reasons.push('Less than half of the bookings are completed so far, since many are still waiting to be confirmed or served.');
+      if (pending > 0) reasons.push('Pending bookings are waiting for the salon to review them, and unconfirmed customers are more likely to look elsewhere.');
+      if (pct(cancelled) >= 15) reasons.push('A high cancellation rate usually comes from customers not being committed (no downpayment) or last-minute schedule conflicts.');
+
+      let tip;
+      if (pct(cancelled) >= 15) tip = 'Require a downpayment through your GCash QR and send reminders the day before each appointment to reduce cancellations.';
+      else if (pending > 0) tip = 'Review and confirm pending appointments as soon as possible so customers know their slot is secured.';
+      else tip = 'Booking flow looks healthy. Keep confirming requests quickly and sending reminders to maintain this.';
+
+      out.push({ title: 'Appointments', text, why: reasons.join(' '), tip });
     }
 
-    // Services
+    // ── Services ──
     if (servicePerformance.length > 0) {
       const top = servicePerformance[0];
       const allRevenue = servicePerformance.reduce((s, x) => s + x.totalRevenue, 0);
       const share = allRevenue > 0 ? Math.round((top.totalRevenue / allRevenue) * 100) : 0;
+      const avgPrice = top.count > 0 ? top.totalRevenue / top.count : 0;
+      const lowest = servicePerformance[servicePerformance.length - 1];
       let text = `${top.service_name} is your top service with ${formatCurrency(top.totalRevenue)} from ${plural(top.count, 'booking')}, about ${share}% of all service revenue.`;
       if (servicePerformance[1]) text += ` ${servicePerformance[1].service_name} follows in second place.`;
-      out.push({ title: 'Services', text });
+
+      const reasons = [];
+      const mostBooked = [...servicePerformance].sort((a, b) => b.count - a.count)[0];
+      if (mostBooked.service_name === top.service_name) {
+        reasons.push('It is also the most booked service, so its lead comes from steady demand.');
+      } else {
+        reasons.push(`It earns the most because of its price (about ${formatCurrency(avgPrice)} per booking), even though ${mostBooked.service_name} is booked more often.`);
+      }
+      if (share >= 40) reasons.push('A large part of your income relies on this one service.');
+
+      let tip;
+      if (share >= 40) tip = `Avoid relying on one service: bundle ${top.service_name} with other services or promote ${servicePerformance[1]?.service_name || 'your other services'} to balance your income. Also keep its products well stocked.`;
+      else tip = `Keep ${top.service_name} products well stocked and promote it as a signature service.`;
+      if (servicePerformance.length > 2) tip += ` ${lowest.service_name} earns the least, so consider a promo or reviewing its price.`;
+
+      out.push({ title: 'Services', text, why: reasons.join(' '), tip });
     }
 
-    // Staff
+    // ── Staff ──
     if (staffPerformance.length > 0) {
       const top = staffPerformance[0];
+      const teamRevenue = staffPerformance.reduce((s, x) => s + x.totalRevenue, 0);
+      const share = teamRevenue > 0 ? Math.round((top.totalRevenue / teamRevenue) * 100) : 0;
+      const topJobs = top.appointmentCount + top.walkInCount;
+
+      const reasons = [];
+      if (staffPerformance.length > 1) {
+        const second = staffPerformance[1];
+        const secondJobs = second.appointmentCount + second.walkInCount;
+        reasons.push(`${top.staff_name} handled ${plural(topJobs, 'client')} compared with ${secondJobs} for ${second.staff_name}, and accounts for ${share}% of team revenue.`);
+        if (share >= 50) reasons.push('Work is concentrated on one person, which can lead to overload.');
+      } else {
+        reasons.push('Only one staff member has recorded completed work so far, so all revenue is attributed to them.');
+      }
+
+      let tip;
+      if (staffPerformance.length > 1 && share >= 50) tip = `Spread bookings more evenly so ${top.staff_name} does not burn out, and give the other stylists chances to handle popular services.`;
+      else if (staffPerformance.length > 1) tip = 'Workload looks balanced. Consider a small incentive or recognition for the top performer to keep motivation high.';
+      else tip = 'Make sure every stylist is assigned to appointments and walk-ins so their performance can be tracked.';
+
       out.push({
         title: 'Staff',
         text:
@@ -1075,18 +1150,38 @@ function Dashboard() {
           `${plural(top.appointmentCount, 'appointment')}` +
           (top.walkInCount > 0 ? ` and ${plural(top.walkInCount, 'walk-in')}` : '') +
           `, earning ${formatCurrency(top.totalCommission || 0)} in commission.`,
+        why: reasons.join(' '),
+        tip,
       });
     }
 
-    // Customers + satisfaction
+    // ── Customers + satisfaction ──
     if (frequentCustomers.length > 0) {
       const c = frequentCustomers[0];
       let text = `${c.name} is your most frequent customer with ${plural(c.totalVisits, 'visit')} and ${formatCurrency(c.totalSpent)} spent.`;
+      let avg = null;
       if (feedbacks.length > 0) {
-        const avg = feedbacks.reduce((s, f) => s + (parseFloat(f.rating) || 0), 0) / feedbacks.length;
+        avg = feedbacks.reduce((s, f) => s + (parseFloat(f.rating) || 0), 0) / feedbacks.length;
         text += ` Customers rate their visits ${avg.toFixed(1)} out of 5 on average across ${plural(feedbacks.length, 'review')}.`;
       }
-      out.push({ title: 'Customers', text });
+
+      const reasons = [];
+      if (c.totalVisits > 1) reasons.push(`${c.name} keeps coming back, which shows repeat customers are a reliable source of income.`);
+      else reasons.push('Most customers have only visited once so far, so repeat business is still low.');
+      if (avg !== null) {
+        if (avg >= 4.5) reasons.push('High ratings suggest customers are happy with the service quality.');
+        else if (avg >= 3.5) reasons.push('Ratings are decent but there is room to improve the customer experience.');
+        else reasons.push('Low ratings point to service or experience issues that are hurting satisfaction.');
+      } else {
+        reasons.push('There are no reviews yet, so customer satisfaction cannot be measured.');
+      }
+
+      let tip;
+      if (avg !== null && avg < 3.5) tip = 'Read the low-rated comments to find common complaints, and address them with your staff.';
+      else if (avg === null) tip = 'Ask customers to leave a rating after each visit so you can track satisfaction.';
+      else tip = `Reward loyal customers like ${c.name} with a loyalty discount or free add-on to encourage more repeat visits.`;
+
+      out.push({ title: 'Customers', text, why: reasons.join(' '), tip });
     }
 
     return out;
@@ -1244,20 +1339,36 @@ function Dashboard() {
       {/* Insights */}
       <Panel
         title="Insights"
-        subtitle="A plain-language summary of your dashboard"
+        subtitle="A plain-language summary of your dashboard, with reasons and recommendations"
         icon={Sparkles}
         iconClass="bg-fuchsia-50 text-fuchsia-500"
+        bodyClassName="p-4 max-h-72 overflow-y-auto scrollbar-hide"
       >
         {isLoading || isLoadingPerformance ? (
           <div className="flex items-center justify-center h-24"><Spinner className="border-pink-500" /></div>
         ) : buildInsights().length === 0 ? (
           <EmptyState icon={Sparkles} text="Not enough data yet to generate insights" />
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-5">
             {buildInsights().map((insight) => (
-              <div key={insight.title}>
+              <div key={insight.title} className="rounded-xl border border-slate-100 bg-slate-50/50 p-4">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-pink-500 mb-1">{insight.title}</p>
-                <p className="text-sm text-slate-600 leading-relaxed">{insight.text}</p>
+                <p className="text-sm text-slate-700 leading-relaxed">{insight.text}</p>
+
+                {insight.why && (
+                  <p className="text-sm text-slate-600 leading-relaxed mt-2">
+                    <span className="font-semibold text-slate-800">Why: </span>{insight.why}
+                  </p>
+                )}
+
+                {insight.tip && (
+                  <div className="mt-3 flex items-start gap-2 rounded-lg bg-emerald-50 border border-emerald-100 px-3 py-2">
+                    <Sparkles size={14} className="text-emerald-500 mt-0.5 flex-shrink-0" />
+                    <p className="text-sm text-emerald-800 leading-relaxed">
+                      <span className="font-semibold">Recommendation: </span>{insight.tip}
+                    </p>
+                  </div>
+                )}
               </div>
             ))}
           </div>
